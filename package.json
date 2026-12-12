@@ -1,0 +1,33 @@
+{
+  "name": "dsh-agent-orchestrator",
+  "version": "0.1.0",
+  "description": "DSH agent orchestrator: role table (decision/execution) + dispatch tasks to downstream models via the injected llm service.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "agent",
+    "orchestrator"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}
