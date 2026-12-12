@@ -1,54 +1,70 @@
 # dsh-agent-orchestrator
 
-把「智能体分工 + 上下级模型调用」做成 DSH 插件：配一张角色表（决策型 / 执行型），再把任务按角色的 provider/model 经 DSH 注入的 `llm` 服务派给下级模型。零依赖，只用注入的 ctx 服务。
+把「智能体分工 + 上下级模型调用」做成一个 DSH 插件：配一张角色表（决策型 / 执行型），再把任务按角色的路由派给下级模型，结果回到调用方。
 
-## 功能
+零依赖，只用注入的 `llm` 与 `tools` 服务，不自建 HTTP 客户端，不碰任何密钥。
 
-- **角色表**：配置里定义角色（id / kind / description / scope / provider / model），默认给 decision / execution 两个。
-- **上下级调用**：`orch_dispatch` 按角色的 provider/model 调下级模型，返回结果；没配路由或 llm 不可用时报明确错误。
-- **可观测**：`orch_status` 看最近 20 条派发记录（内存，重启即清）。
+## 装
+
+```bash
+dsh plugin add github:Mu-1221/dsh-agent-orchestrator
+```
+
+本地开发用链接：
+
+```bash
+dsh plugin add link:D:/path/to/dsh-agent-orchestrator
+```
 
 ## 工具
 
 | 工具 | 作用 |
-|---|---|
-| `orch_role_list` | 列出角色表：id、类型、职责、改动边界、路由 |
-| `orch_dispatch({role, task})` | 派任务给指定角色的下级模型 |
-| `orch_status` | 最近派发记录：角色、路由、成功与否、耗时 |
+| --- | --- |
+| `orch_role_list` | 列出角色表：职责、改动边界、路由的 provider/model |
+| `orch_dispatch` | 按角色把任务派给下级模型，返回它的文本结果 |
+| `orch_status` | 最近 20 条派发记录（内存，重启即清） |
 
-## 安装
+## 配
 
-```bash
-# 从 GitHub 源安装（需要 git + pnpm）
-dsh plugin --profile desktop add github:Mu-1221/dsh-agent-orchestrator
-
-# 本地目录 link（开发时，改代码免重装）
-dsh plugin --profile desktop add link:D:/path/to/dsh-agent-orchestrator
+```yaml
+- id: agent-orchestrator
+  name: dsh-agent-orchestrator
+  config:
+    roles:
+      - id: decision
+        kind: decision
+        description: 拿主意：架构、方案、审美、审查，只出判断不改文件
+        scope: ""
+        provider: deepseek
+        model: deepseek-chat
+      - id: execution
+        kind: execution
+        description: 动手：改码、测试、检索
+        scope: work/
+        provider: deepseek
+        model: deepseek-coder
+        maxTokens: 8192
+        timeoutMs: 120000
 ```
 
-装完重启 DSH 生效。
+每项字段：`id`（唯一标识）、`kind`（`decision`=决策型，其他=执行型）、`description`（职责）、`scope`（允许改动的目录，仅提示，本插件不强制）、`provider` / `model`（派发路由，留空则该角色不可派）、`maxTokens`（可选）、`timeoutMs`（可选，默认 120000）。
 
-## 配置
+## 它怎么判定成败（v0.1.1）
 
-在插件配置里填 `roles`，例：
+下级模型经 `ctx.get("llm").stream(...)` 真实调用。DSH 的 llm 运行时把 **provider 找不到 / 适配器抛错 / 请求中止** 都收敛成一个终止块（`finish`），不是从 `stream()` 抛异常。所以本插件显式读终止块：
 
-```json
-{
-  "roles": [
-    { "id": "decision", "kind": "decision", "description": "拿主意，只出判断不改文件", "scope": "", "provider": "deepseek", "model": "deepseek-chat" },
-    { "id": "execution", "kind": "execution", "description": "动手改码", "scope": "D:/work", "provider": "deepseek", "model": "deepseek-coder" }
-  ]
-}
-```
+- `finish.kind === "error" | "aborted"` → 返回 `ok: false`，带上 `failure.code` / `message` / HTTP 状态
+- 流没有终止块 → `ok: false`（协议不完整，结果不可信）
+- 拿到终止块但没文本 → `ok: false`（不把空响应当成功）
+- `finish.kind === "max-tokens"` → `ok: true` 并标注输出被截断
+- 文本优先取 `text-delta` 拼接，拿不到就用 `block-end` 里的文本块兜底
 
-provider/model 留空 = 该角色不可派（工具会提示先配）。scope 只是提示，不由本插件强制执行。
+超时由插件自己的 `AbortController` 控制，通过 `signal` 传给适配器。
 
 ## 边界
 
-- 零运行时依赖，不 import 任何第三方包，不发网络请求（模型调用走 DSH 注入的 llm 服务）。
-- 派发记录只存内存，不落盘。
-- 下级模型的 `llm.stream` 接口行为随 DSH 版本，若运行时报接口不可用，工具会返明确错误——这是运行时验证项。
-
-## 许可
+- 只用注入服务，不读写凭据、不联网外传、不删文件、不改宿主。
+- `scope` 只是给模型看的提示，本插件不强制隔离；真要隔离请用下层沙箱。
+- 派发记录只在内存，重启即失；不落盘。
 
 MIT
