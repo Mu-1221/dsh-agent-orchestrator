@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-orchestrator",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DSH agent orchestrator: role table (decision/execution) + dispatch tasks to downstream models via the injected llm service.",
   "type": "module",
   "main": "index.js",
