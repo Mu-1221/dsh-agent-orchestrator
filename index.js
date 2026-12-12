@@ -2,6 +2,7 @@
 // 智能体分工 + 上下级模型调用。零依赖：只用注入的 ctx 服务，不 import 任何包。
 // 参考架构：notes/DSH插件架构-写插件前先读.md（§零 inject、§五 Host 能挂什么）。
 
+export const name = "dsh-agent-orchestrator";
 export const inject = ["llm", "tools"];
 
 // 最近派发记录（内存，不落盘，重启即失）。
@@ -16,7 +17,7 @@ function recordDispatch(entry) {
 }
 
 export function apply(ctx, config = {}) {
-  const roles = normalizeRoles(config.roles);
+  const roles = normalizeRoles(config.roles === undefined ? DEFAULT_ROLES : config.roles);
 
   ctx.tools.register({
     name: "orch_role_list",
@@ -34,7 +35,10 @@ export function apply(ctx, config = {}) {
           text: { type: "string" }
         },
         required: ["ok", "text"]
-      }
+      },
+      // 宿主强制要求 { schema, render } 成对；只给 schema 会在 apply 时抛
+      // "tool X must declare output { schema, render, presentationMeta? }"。
+      render: (_args, value) => [{ type: "text", text: String(value?.text ?? "") }]
     },
     async execute() {
       const lines = roles.map((r) =>
@@ -66,7 +70,10 @@ export function apply(ctx, config = {}) {
           text: { type: "string" }
         },
         required: ["ok", "text"]
-      }
+      },
+      // 宿主强制要求 { schema, render } 成对；只给 schema 会在 apply 时抛
+      // "tool X must declare output { schema, render, presentationMeta? }"。
+      render: (_args, value) => [{ type: "text", text: String(value?.text ?? "") }]
     },
     async execute({ role, task }) {
       const r = roles.find((x) => x.id === role);
@@ -181,7 +188,10 @@ ${task}`;
           text: { type: "string" }
         },
         required: ["ok", "text"]
-      }
+      },
+      // 宿主强制要求 { schema, render } 成对；只给 schema 会在 apply 时抛
+      // "tool X must declare output { schema, render, presentationMeta? }"。
+      render: (_args, value) => [{ type: "text", text: String(value?.text ?? "") }]
     },
     async execute() {
       if (recentDispatches.length === 0) return { ok: true, text: "还没有派发记录。" };
@@ -192,7 +202,6 @@ ${task}`;
     }
   });
 
-  ctx.effect(() => () => {});
 }
 
 function normalizeRoles(raw) {
@@ -211,13 +220,10 @@ function normalizeRoles(raw) {
     }));
 }
 
-export const Config = {
-  roles: {
-    description: "角色表。每项：id（唯一标识）、kind（decision=决策型 / 其他=执行型）、description（职责描述）、scope（允许改动的目录边界，仅提示）、provider / model（派发路由，留空则该角色不可派）。",
-    type: "array",
-    default: [
-      { id: "decision", kind: "decision", description: "拿主意：架构、方案、审美、审查，只出判断不改文件", scope: "", provider: "", model: "" },
-      { id: "execution", kind: "execution", description: "动手：改码、测试、检索，按任务书执行", scope: "", provider: "", model: "" }
-    ]
-  }
-};
+// 默认角色表：配置里没写 roles 时用它（可通过 cordis.patch.yml 的 config.roles 覆盖）。
+// 刻意不导出 Config：本机 cordis 插件一律用手写兜底读配置，导出一个普通对象当 schema
+// 会让加载器按 schemastery 解析并在加载期抛错。
+export const DEFAULT_ROLES = [
+  { id: "decision", kind: "decision", description: "拿主意：架构、方案、审美、审查，只出判断不改文件", scope: "", provider: "", model: "" },
+  { id: "execution", kind: "execution", description: "动手：改码、测试、检索，按任务书执行", scope: "", provider: "", model: "" }
+];
