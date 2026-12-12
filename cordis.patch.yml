@@ -1,0 +1,4 @@
+# dsh bundle patch: agent role table + downstream model dispatch.
+- insert:
+    - id: agent-orchestrator
+      name: 'dsh-agent-orchestrator'
