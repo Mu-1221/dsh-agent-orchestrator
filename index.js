@@ -7,6 +7,8 @@ export const inject = ["llm", "tools"];
 // 最近派发记录（内存，不落盘，重启即失）。
 const recentDispatches = [];
 const RECENT_LIMIT = 20;
+// 单次派发默认超时；角色可用 timeoutMs 覆盖。llm 调用本身没有内建超时，不给就会挂住。
+const DEFAULT_TIMEOUT_MS = 120000;
 
 function recordDispatch(entry) {
   recentDispatches.unshift({ ...entry, at: new Date().toISOString() });
@@ -87,26 +89,74 @@ export function apply(ctx, config = {}) {
 
       const started = Date.now();
       try {
-        const prompt = `你是「${r.id}」角色（${r.kind}）。职责：${r.description || "无"}。允许改动范围：${r.scope || "未限定"}。请完成以下任务：\n${task}`;
-        const chunks = [];
-        const stream = llm.stream({
-          provider: r.provider,
-          model: r.model,
-          messages: [
-            {
-              role: "user",
-              content: [{ type: "text", text: prompt }]
+        const prompt = `你是「${r.id}」角色（${r.kind}）。职责：${r.description || "无"}。允许改动范围：${r.scope || "未限定"}。请完成以下任务：
+${task}`;
+        const timeoutMs = Number.isFinite(r.timeoutMs) && r.timeoutMs > 0 ? r.timeoutMs : DEFAULT_TIMEOUT_MS;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const textParts = [];
+        const blockTexts = [];
+        let finish;
+        let usage;
+        try {
+          const stream = llm.stream({
+            provider: r.provider,
+            model: r.model,
+            messages: [
+              {
+                role: "user",
+                content: [{ type: "text", text: prompt }]
+              }
+            ],
+            ...(Number.isFinite(r.maxTokens) && r.maxTokens > 0 ? { maxTokens: r.maxTokens } : {}),
+            signal: controller.signal,
+            purpose: "plugin-orchestration"
+          });
+          for await (const chunk of stream) {
+            if (!chunk || typeof chunk !== "object") continue;
+            if (chunk.type === "text-delta") {
+              if (typeof chunk.text === "string") textParts.push(chunk.text);
+            } else if (chunk.type === "block-end") {
+              const block = chunk.block;
+              if (block && block.type === "text" && typeof block.text === "string") blockTexts.push(block.text);
+            } else if (chunk.type === "usage") {
+              usage = chunk.usage;
+            } else if (chunk.type === "finish") {
+              finish = chunk.reason;
             }
-          ],
-          purpose: "plugin-orchestration"
-        });
-        for await (const chunk of stream) {
-          if (chunk?.type === "text-delta" && typeof chunk.text === "string") chunks.push(chunk.text);
+          }
+        } finally {
+          clearTimeout(timer);
         }
-        const result = chunks.join("").trim();
         const ms = Date.now() - started;
-        recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: true, ms });
-        return { ok: true, text: `[${r.id}/${r.model}]（${ms}ms）\n${result || "（下级模型返回空）"}` };
+        const kind = finish && typeof finish === "object" ? finish.kind : undefined;
+        const text = (textParts.length > 0 ? textParts.join("") : blockTexts.join("")).trim();
+
+        // 真实 LlmRuntime 把 provider 找不到、适配器抛错、请求中止都收敛成终止块，
+        // 不从 stream() 抛出——不看 finish 就会把它们当成功。
+        if (kind === "error" || kind === "aborted") {
+          const failure = (finish && finish.failure) || {};
+          const detail = [
+            failure.code,
+            failure.message,
+            failure.status === undefined ? undefined : "HTTP " + failure.status
+          ].filter(Boolean).join(" / ");
+          const msg = detail || (kind === "aborted" ? "请求被中止" : "未知模型错误");
+          recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: false, ms, error: msg });
+          return { ok: false, text: `派发失败（${ms}ms，${kind}）：${msg}` };
+        }
+        if (finish === undefined) {
+          recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: false, ms, error: "流没有终止块" });
+          return { ok: false, text: `派发失败（${ms}ms）：下级模型的流没有终止块（finish），协议不完整，结果不可信。` };
+        }
+        if (!text) {
+          recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: false, ms, error: "空响应（finish=" + kind + "）" });
+          return { ok: false, text: `下级模型没有返回文本（${ms}ms，finish=${kind}）。检查该路由的 provider/model 是否可用。` };
+        }
+        const truncated = kind === "max-tokens";
+        recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: true, ms, truncated, usage });
+        const warn = truncated ? "\n（注意：达到 maxTokens 上限，输出被截断）" : "";
+        return { ok: true, text: `[${r.id}/${r.model}]（${ms}ms）\n${text}${warn}` };
       } catch (e) {
         const ms = Date.now() - started;
         recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: false, ms, error: String(e?.message ?? e) });
@@ -155,7 +205,9 @@ function normalizeRoles(raw) {
       description: typeof r.description === "string" ? r.description : "",
       scope: typeof r.scope === "string" ? r.scope : "",
       provider: typeof r.provider === "string" ? r.provider : "",
-      model: typeof r.model === "string" ? r.model : ""
+      model: typeof r.model === "string" ? r.model : "",
+      timeoutMs: Number.isFinite(r.timeoutMs) ? r.timeoutMs : undefined,
+      maxTokens: Number.isFinite(r.maxTokens) ? r.maxTokens : undefined
     }));
 }
 
