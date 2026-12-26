@@ -58,7 +58,7 @@ dsh plugin add link:D:/path/to/dsh-agent-orchestrator
 - `finish.kind === "error" | "aborted"` → 返回 `ok: false`，带上 `failure.code` / `message` / HTTP 状态
 - 流没有终止块 → `ok: false`（协议不完整，结果不可信）
 - 拿到终止块但没文本 → `ok: false`（不把空响应当成功）
-- `finish.kind === "max-tokens"` → `ok: true` 并标注输出被截断
+- v0.1.3 起，`max-tokens` 和 `length` 均返回 `ok: false`，保留片段供人工复核。不要自动重派。运行 `node test-finish.mjs` 验证。
 - 文本优先取 `text-delta` 拼接，拿不到就用 `block-end` 里的文本块兜底
 
 超时由插件自己的 `AbortController` 控制，通过 `signal` 传给适配器。
@@ -80,3 +80,8 @@ MIT
 ### 研究路径与边界
 
 先把角色和执行结果分开，再按任务阶段补充领域经验。后续可检查跨角色传递是否丢失来源。 参见[跨项目研究笔记与原始论文](https://github.com/Mu-1221/agent-workflow-kit/blob/main/recall/RESEARCH.md)。这些是可对照的方法，未接入宿主的功能不计入本版能力。
+
+
+## 模型派发 · 截断转复核 · v0.1.3
+
+模型返回 length 或 max-tokens 时返回失败并保留片段，不自动重派。

@@ -1,4 +1,4 @@
-// dsh-agent-orchestrator v0.1.0
+// dsh-agent-orchestrator v0.1.3
 // 智能体分工 + 上下级模型调用。零依赖：只用注入的 ctx 服务，不 import 任何包。
 // 参考架构：notes/DSH插件架构-写插件前先读.md（§零 inject、§五 Host 能挂什么）。
 
@@ -160,10 +160,14 @@ ${task}`;
           recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: false, ms, error: "空响应（finish=" + kind + "）" });
           return { ok: false, text: `下级模型没有返回文本（${ms}ms，finish=${kind}）。检查该路由的 provider/model 是否可用。` };
         }
-        const truncated = kind === "max-tokens";
+        const truncated = kind === "max-tokens" || kind === "length";
+        if (truncated) {
+          const error = "输出被截断，需复核；未自动重试";
+          recordDispatch({role:r.id,kind:r.kind,provider:r.provider,model:r.model,task,ok:false,ms,truncated,usage,error});
+          return {ok:false,text:error+"\n"+text};
+        }
         recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: true, ms, truncated, usage });
-        const warn = truncated ? "\n（注意：达到 maxTokens 上限，输出被截断）" : "";
-        return { ok: true, text: `[${r.id}/${r.model}]（${ms}ms）\n${text}${warn}` };
+        return { ok: true, text: `[${r.id}/${r.model}]（${ms}ms）\n${text}` };
       } catch (e) {
         const ms = Date.now() - started;
         recordDispatch({ role: r.id, kind: r.kind, provider: r.provider, model: r.model, task, ok: false, ms, error: String(e?.message ?? e) });
